@@ -3,20 +3,22 @@
 S8x(z) ≡ sigma8_LCDM (Om/0.3)^0.4 R(z),   R(z) = D_DETG(z)/D_LCDM(z) = sqrt(alpha(z))
 
 - R 是逐 z 的比值（與 ACT×DESI LRG 的 S8x 定義相同：以 LCDM 成長外推回 z=0 的振幅）。
-- chain 的 `sigma8` 是 HSC 輸出的 DETG 值，本程式用 sigma8_lcdm = sigma8 / sqrt(alpha(0))（detg_common 加上）。
-- 每條 chain 的 p 自動從 <root>.updated.yaml 讀取；growth_model=none 的 chain 視為 LCDM（R ≡ 1）。
+- chain 的 `sigma8` 是 HSC 輸出的 DETG 值 sigma8_lcdm = sigma8 / sqrt(alpha(0))（detg_common 加上）。
 """
 import numpy as np
 import matplotlib.pyplot as plt
-from detg_common import (load, exists, col, alpha, D_lcdm, describe, OUTDIR,
-                         PLANCK_S8, PLANCK_S8ERR, HSC_Z, HSC_LBL)
+from detg_common import (load, available, check_expected, col, alpha, D_lcdm, describe, OUTDIR,
+                         PLANCK_S8, PLANCK_S8ERR, PLANCK_OM, HSC_Z, HSC_LBL)
 
 # ---------------------------------------------------------------- 設定（依實際 output 路徑修改；不存在的 root 會自動略過）
+# 值可以是單一 root、root 的 list（合併）、或資料夾（設定相同的 mcmc root 自動合併）；見 plot_many_result.py 的說明
+# 格式：圖例: (root, 預期的 p, 預期的 A_L)；與 yaml 不一致會警告
 ROOTS = {
-    r"DETG $p=3$, $A_L$ free": "detg_hsc_act/run",
-    r"DETG $p=1$, $A_L$ free": "detg_p1_AL/run",
-    r"DETG $p=5$, $A_L$ free": "detg_p5_AL/run",
-    r"$\Lambda$CDM ($\beta=0$)": "lcdm_hsc_act/run",
+    r"DETG $p=1$, $A_L$=1": ("camb_detg_p1/run",           1, 1.0),
+    r"DETG $p=3$, $A_L$=1": ("camb_detg_p3/run",        3, 1.0),
+    r"DETG $p=1$, $A_L=1$ +desi bao":    ("camb_detg_p1/run.post.desibao", 1, 1.0),
+    r"DETG $p=3$, $A_L$=1 +desi bao":    ("camb_detg_p3/run.post.desibao", 3, 1.0),
+    # r"$\Lambda$CDM ($\beta=0$)": ("lcdm_hsc_act/run", None, "free"),
 }
 COLORS = ["#D85A30", "#2a78d6", "#1baf7a", "#4B4B4B"]
 NDRAW = 500
@@ -46,11 +48,12 @@ def draw_curves(s, meta, n_draw=NDRAW):
 
 # ---------------------------------------------------------------- 讀 chain
 S, M, CUR = {}, {}, {}
-for lab, root in ROOTS.items():
-    if not exists(root):
+for lab, (root, p_exp, al_exp) in ROOTS.items():
+    if not available(root):
         print(f"略過（找不到）：{root}")
         continue
     S[lab], M[lab] = load(root, label=lab)
+    check_expected(M[lab], p=p_exp, alens=al_exp)
     CUR[lab] = draw_curves(S[lab], M[lab])
     print("讀入", describe(M[lab]))
 if not S:
@@ -59,8 +62,7 @@ if not S:
 # ---------------------------------------------------------------- 畫圖
 fig, ax = plt.subplots(figsize=(7.2, 5.0))
 first = next(iter(S))
-om_ref = np.average(col(S[first], "om_m"), weights=S[first].weights)
-pl_conv = (om_ref / 0.3) ** (S8X_EXP - 0.5)            # S8 (指數 0.5) 換算到指數 0.4
+pl_conv = (PLANCK_OM / 0.3) ** (S8X_EXP - 0.5)         # Planck 的 S8 (指數 0.5) 用 Planck 自己的 Omega_m 換算到指數 0.4
 ax.axhspan((PLANCK_S8 - PLANCK_S8ERR) * pl_conv, (PLANCK_S8 + PLANCK_S8ERR) * pl_conv,
            color="0.75", alpha=0.4, lw=0, zorder=0)
 ax.axhline(PLANCK_S8 * pl_conv, color="0.45", lw=1.0, ls="--", zorder=1,
@@ -103,11 +105,19 @@ for lab in S:
         R_spread = np.ptp(cur / cur[:, :1], axis=1).max()
         print(f"  [1] LCDM：R(z) 最大偏離 = {R_spread:.2e}   (應為 0)")
 
-    # 2) z=0：sigma8_lcdm * sqrt(alpha(0)) 必須等於 chain 的 sigma8（HSC 輸出的 DETG 值）
+    # 2) chain 的 S8 必須等於 sigma8 * sqrt(om_m/0.3)：確認 yaml 的 om_m 與 HSC 內部用的 Omega_m 定義相同（含中微子）
     s8 = col(s, "sigma8")
     beta = col(s, "beta_detg") if meta["has_beta"] else np.zeros(len(w))
-    rec = col(s, "sigma8_lcdm") * np.sqrt(alpha(0.0, om, beta, meta["p"]))
-    print(f"  [2] max|sigma8_lcdm*sqrt(alpha0) - sigma8| = {np.max(np.abs(rec - s8)):.2e}   (應 ~1e-15)")
+    S8c = col(s, "S8")
+    if S8c is not None:
+        rel2 = np.max(np.abs(s8 * np.sqrt(om / 0.3) / S8c - 1))
+        print(f"  [2] max|sigma8*sqrt(om_m/0.3)/S8 - 1| = {rel2:.2e}   (應 < 1e-6；否則 om_m 與 HSC 的 Omega_m 定義不同)")
+
+    # 3) 的鑑別力：若 chain 的 sigma8 其實是 LCDM 值，[3] 的相對差會是 1/sqrt(alpha0)-1
+    if meta["has_beta"]:
+        wrong = np.median(np.abs(1.0 / np.sqrt(alpha(0.0, om, beta, meta["p"])) - 1))
+        print(f"  [3 前提] 若 sigma8 被誤當成 LCDM 值，[3] 會出現 ~{wrong:.1e} 的相對差"
+              + ("" if wrong > 3e-2 else "   !! beta 太接近 0，[3] 無法分辨兩種定義"))
 
     # 3) 與 chain 中 HSC 輸出的 S8_z_L1..3 比對（S8_z_L = sigma8_lcdm sqrt(alpha) D_LCDM(z) sqrt(Om/0.3)）
     j = np.argsort(w)[-200:]                      # 取權重最大的 200 個 sample 即可
@@ -127,4 +137,4 @@ for lab in S:
         b = np.interp(zz, Z, np.median(cur, axis=0))
         print(f"      z={zz:.2f}: model {b:.4f}, ACT×DESI {v:.4f} ({(v - b) / e:+.2f}σ_data)")
 
-print(f"\nΩm(mean, {first}) = {om_ref:.4f}；Planck 換算因子 = {pl_conv:.4f}")
+print(f"\nPlanck Ωm = {PLANCK_OM}；Planck S8 -> S8x 換算因子 = {pl_conv:.4f}")

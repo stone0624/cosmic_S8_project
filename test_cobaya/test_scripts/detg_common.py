@@ -17,16 +17,17 @@ f_ratio_z005     : f_DETG / f_LCDM 在 z = 0.05（< 0 表示 z->0 時成長率�
 
 import os
 import sys
+import glob
 import numpy as np
 import yaml
 from getdist import loadMCSamples
 
 # ------------------------------------------------------------------ 路徑設定（依需要修改）
-CHAIN_BASE = "/home/andromeda/cosmo_practice/chains/"          # cobaya run 的 output 相對於 ~/cosmo_practice
+CHAIN_BASE = "/home/andromeda/cosmo_practice/test_cobaya/chains"          # cobaya run 的 output 相對於 ~/cosmo_practice
 THEORY_DIR = "/home/andromeda/cosmo_practice/test_cobaya/theory"
 OUTDIR     = "./detg_plots"
 BURN       = 0.3
-
+# /home/andromeda/cosmo_practice/test_cobaya
 # ------------------------------------------------------------------ 參考值
 # Terasawa et al. 2025 (arXiv:2505.09176) Table II：Planck + ACT DR6 lensing + DESI Y1 BAO + HSC Y3 cosmic shear
 # (median, +err, -err)；資料組合與本分析不同（他們有 BAO、HSC 只用 cosmic shear、nuisance 固定），僅供對照
@@ -39,7 +40,8 @@ FISHER_RHO_ACTHSC = {1: {"logA": +0.655, "omch2": -0.292, "H0": -0.273},
                      3: {"logA": +0.440, "omch2": -0.278, "H0": -0.189},
                      5: {"logA": +0.347, "omch2": -0.233, "H0": -0.137}}
 
-PLANCK_S8, PLANCK_S8ERR = 0.832, 0.013          # Planck 2018 TT,TE,EE+lowE（LCDM）
+PLANCK_S8, PLANCK_S8ERR = 0.832, 0.013          # Planck 2018 TT,TE,EE+lowE+lensing（LCDM）
+PLANCK_OM = 0.3153                               # 同一組合的 Omega_m（S8 -> S8x 換算用）
 HSC_Z   = np.array([0.2607, 0.5106, 0.6264])     # HSC lens bins（z_l_eff，與 hsc_lens.py 相同）
 HSC_LBL = ["LOWZ", "CMASS1", "CMASS2"]
 
@@ -188,12 +190,155 @@ def corr(s, a, b):
     return cab / np.sqrt(np.average((xa - ma) ** 2, weights=w) * np.average((xb - mb) ** 2, weights=w))
 
 
+# ------------------------------------------------------------------ 一個資料夾裡有多個 root
+# cobaya 的一個 root（例如 detg_p3_AL/run）= run.updated.yaml + run.progress + run.1.txt, run.2.txt, ...
+#   → run.1.txt / run.2.txt 是同一個 root 的 MPI chain，getdist 會自動全部讀入，不必列出。
+# 同一資料夾若有不同名稱的 root（run, run2, run_test ...），用下面的函式列出 / 合併。
+
+def _sampler_name(info):
+    smp = info.get("sampler") or {}
+    return next(iter(smp)) if isinstance(smp, dict) and smp else "?"
+
+
+def _chain_files(root):
+    return sorted(glob.glob(root_path(root) + ".[0-9]*.txt"))
+
+
+def _nrows(files):
+    n = 0
+    for f in files:
+        with open(f) as fh:
+            n += sum(1 for line in fh if line.strip() and not line.startswith("#"))
+    return n
+
+
+def list_roots(folder=""):
+    """列出 folder（相對 CHAIN_BASE 或絕對路徑；"" = 整個 CHAIN_BASE，含子資料夾）中所有 cobaya root"""
+    base = root_path(folder) if folder else CHAIN_BASE
+    ymls = glob.glob(os.path.join(base, "**", "*.updated.yaml"), recursive=True) + \
+           glob.glob(os.path.join(base, "**", "*.input.yaml"), recursive=True)
+    roots = sorted({y.rsplit(".", 2)[0] for y in ymls})
+    out = []
+    for rp in roots:
+        rel = os.path.relpath(rp, CHAIN_BASE) if rp.startswith(CHAIN_BASE) else rp
+        try:
+            info = read_info(rel)
+        except Exception:
+            continue
+        model, p, _ = growth_setup(info)
+        al = prior_info(info, "Alens")
+        al_txt = "free" if al else "=" + str((info.get("params") or {}).get("Alens", 1))
+        files = _chain_files(rel)
+        prog = convergence(rel, params=()).get("progress", {})
+        out.append(dict(root=rel, sampler=_sampler_name(info), model=model, p=p, Alens=al_txt,
+                        nfiles=len(files), nrows=_nrows(files), R1=prog.get("Rminus1", np.nan),
+                        mtime=max([os.path.getmtime(f) for f in files], default=0)))
+    return out
+
+
+def print_roots(rows):
+    import time
+    print(f"{'root':38s} {'sampler':9s} {'model':10s} {'A_L':6s} {'#chain':>6s} {'rows':>8s} {'R-1':>7s}  last modified")
+    for r in rows:
+        mdl = f"detg p={r['p']:g}" if r["p"] is not None else r["model"]
+        t = time.strftime("%m-%d %H:%M", time.localtime(r["mtime"])) if r["mtime"] else "-"
+        print(f"{r['root']:38s} {r['sampler']:9s} {mdl:10s} {r['Alens']:6s} {r['nfiles']:6d} {r['nrows']:8d} "
+              f"{r['R1']:7.3f}  {t}")
+
+
+def _signature(info):
+    """決定「能不能合併」的設定：取樣參數與 prior、固定值、likelihood 與 theory 的選項"""
+    sig = {"params": info.get("params"), "likelihood": info.get("likelihood"), "theory": info.get("theory")}
+    return yaml.safe_dump(sig, sort_keys=True)
+
+
+def _diff_keys(a, b, prefix=""):
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = []
+        for k in sorted(set(a) | set(b)):
+            out += _diff_keys(a.get(k), b.get(k), f"{prefix}{k}.")
+        return out
+    return [] if a == b else [prefix.rstrip(".")]
+
+
+def resolve(spec):
+    """把使用者給的東西變成 root 的 list：
+       - 'detg_p3_AL/run'                     → 單一 root
+       - ['detg_p3_AL/run', 'detg_p3_AL/run2'] → 這幾個 root 合併
+       - 'detg_p3_AL'（資料夾）               → 資料夾內所有 mcmc root；設定一致才合併，否則列出後中止
+    """
+    if isinstance(spec, (list, tuple)):
+        return list(spec)
+    if exists(spec):
+        return [spec]
+    if os.path.isdir(root_path(spec)):
+        rows = list_roots(spec)
+        mc = [r for r in rows if r["sampler"] == "mcmc" and r["nrows"] > 0]
+        if not mc:
+            print_roots(rows)
+            raise SystemExit(f"{spec} 中沒有 mcmc 的 root")
+        sigs = {_signature(read_info(r["root"])) for r in mc}
+        if len(sigs) > 1:
+            print_roots(rows)
+            raise SystemExit(f"{spec} 中的 mcmc root 設定不同（p、A_L、prior 或 likelihood 選項），"
+                             "不能自動合併；請直接指定 root，例如 python plot_result.py "
+                             f"{mc[0]['root']}")
+        if len(mc) > 1:
+            print(f"[resolve] {spec}：合併 {len(mc)} 個設定相同的 mcmc root：" + ", ".join(r["root"] for r in mc))
+        return [r["root"] for r in mc]
+    raise SystemExit(f"找不到 {spec}（既不是 root 也不是資料夾；CHAIN_BASE = {CHAIN_BASE}）")
+
+
+def _merge(samples, roots):
+    """把多個 root 的 MCSamples（各自已去掉 burn-in）合成一個；每個 root 的每個 chain 檔保持為獨立 chain"""
+    from getdist import MCSamples
+    names = [p.name for p in samples[0].paramNames.names]
+    for s, r in zip(samples[1:], roots[1:]):
+        other = [p.name for p in s.paramNames.names]
+        if set(other) != set(names):
+            raise SystemExit(f"{r} 的參數與 {roots[0]} 不同：{sorted(set(other) ^ set(names))}")
+    chains, weights, loglikes = [], [], []
+    for s in samples:
+        idx = [s.paramNames.numberOfName(n) for n in names]
+        for c in s.getSeparateChains():
+            chains.append(c.samples[:, idx]); weights.append(c.weights); loglikes.append(c.loglikes)
+    s0 = samples[0]
+    ranges = {n: (s0.ranges.getLower(n), s0.ranges.getUpper(n)) for n in names}
+    labels = [s0.paramNames.parWithName(n).label for n in names]
+    m = MCSamples(samples=chains, weights=weights, loglikes=loglikes, names=names, labels=labels,
+                  ranges=ranges, label=s0.label, ignore_rows=0)
+    for n in names:                                   # 保留 derived 標記（getdist 三角圖用得到）
+        m.paramNames.parWithName(n).isDerived = s0.paramNames.parWithName(n).isDerived
+    return m
+
+
 def load(root, burn=BURN, label=None):
-    """讀 chain，加上 sigma8_lcdm、S8_lcdm、f_ratio_z005；回傳 (samples, meta)"""
-    s = loadMCSamples(root_path(root), settings={"ignore_rows": burn})
-    info = read_info(root)
+    """讀 chain，加上 sigma8_lcdm、S8_lcdm、f_ratio_z005；回傳 (samples, meta)
+       root 可以是單一 root、root 的 list、或資料夾（見 resolve）"""
+    roots = resolve(root)
+    infos = [read_info(r) for r in roots]
+    if len(roots) == 1:
+        s = loadMCSamples(root_path(roots[0]), settings={"ignore_rows": burn})
+    else:
+        ref = yaml.safe_load(_signature(infos[0]))
+        for r, inf in zip(roots[1:], infos[1:]):
+            d = _diff_keys(ref, yaml.safe_load(_signature(inf)))
+            dp = [k for k in d if k.startswith("params.")]
+            if dp:
+                raise SystemExit(f"{r} 與 {roots[0]} 的參數 / prior 不同，不能合併（後驗不同）：{dp[:8]}")
+            if d:
+                print(f"!! {r} 與 {roots[0]} 的 likelihood/theory 選項不同（已合併，請確認只是路徑之類的差異）："
+                      f"{d[:8]}{' ...' if len(d) > 8 else ''}")
+            if growth_setup(inf)[:2] != growth_setup(infos[0])[:2]:
+                raise SystemExit(f"{r} 的 growth_model / p 與 {roots[0]} 不同，不能合併")
+        parts = [loadMCSamples(root_path(r), settings={"ignore_rows": burn}) for r in roots]
+        for r, s_ in zip(roots, parts):
+            print(f"  [merge] {r}: {s_.numrows} rows after burn-in, {len(s_.getSeparateChains())} chain(s)")
+        s = _merge(parts, roots)
+    info = infos[0]
     model, p, found = growth_setup(info)
-    meta = dict(root=root, label=label or root, model=model, p=p, info=info, growth_opts=found)
+    name = roots[0] if len(roots) == 1 else roots[0] + f" (+{len(roots) - 1})"
+    meta = dict(root=name, roots=roots, label=label or name, model=model, p=p, info=info, growth_opts=found)
 
     om = col(s, "om_m")
     if om is None:
@@ -216,21 +361,29 @@ def load(root, burn=BURN, label=None):
     return s, meta
 
 
+def _progress(rp):
+    if not os.path.exists(rp + ".progress"):
+        return None
+    try:
+        prog = np.atleast_2d(np.loadtxt(rp + ".progress"))
+        with open(rp + ".progress") as f:
+            hdr = f.readline().lstrip("#").split()
+        last = dict(zip(hdr, prog[-1]))
+        return {k: last[k] for k in ("N", "Rminus1", "Rminus1_cl") if k in last}
+    except Exception:
+        return None
+
+
 def convergence(root, burn=BURN, params=("beta_detg", "S8", "Alens", "logA")):
-    """收斂檢查：讀 cobaya 的 .progress（若有），並由各 chain 檔計算單變數 Gelman-Rubin R-1"""
-    import glob
-    rp = root_path(root)
+    """收斂檢查：讀 cobaya 的 .progress（若有），並由各 chain 檔計算單變數 Gelman-Rubin R-1
+       root 可為 list（多個 root 合併時：所有 root 的所有 chain 檔一起算 R-1）"""
+    roots = root if isinstance(root, (list, tuple)) else [root]
     out = {}
-    if os.path.exists(rp + ".progress"):
-        try:
-            prog = np.atleast_2d(np.loadtxt(rp + ".progress"))
-            with open(rp + ".progress") as f:
-                hdr = f.readline().lstrip("#").split()
-            last = dict(zip(hdr, prog[-1]))
-            out["progress"] = {k: last[k] for k in ("N", "Rminus1", "Rminus1_cl") if k in last}
-        except Exception:
-            pass
-    files = [f for f in sorted(glob.glob(rp + ".[0-9]*.txt"))]
+    for r in roots:
+        pg = _progress(root_path(r))
+        if pg is not None:
+            out["progress" if len(roots) == 1 else f"progress[{r}]"] = pg
+    files = [f for r in roots for f in _chain_files(r)]
     chains, names = [], None
     for f in files:
         with open(f) as fh:
@@ -258,6 +411,48 @@ def convergence(root, burn=BURN, params=("beta_detg", "S8", "Alens", "logA")):
 def describe(meta):
     tag = f"p={meta['p']:g}" if meta["p"] is not None else "LCDM (growth_model=none)"
     return f"{meta['label']}  [{tag}]"
+
+
+def available(spec):
+    """ROOTS 裡的項目（root / root 的 list / 資料夾）是否存在"""
+    if isinstance(spec, (list, tuple)):
+        return all(exists(r) for r in spec)
+    return exists(spec) or os.path.isdir(root_path(spec))
+
+
+def cli_spec(argv, default):
+    """命令列：沒給 → default；給一個 → root 或資料夾；給多個 → 合併這些 root"""
+    if len(argv) == 0:
+        return default
+    return argv[0] if len(argv) == 1 else list(argv)
+
+
+def alens_mode(info):
+    """'free'（取樣）或固定值（float；yaml 沒設 Alens = 1.0）"""
+    if prior_info(info, "Alens"):
+        return "free"
+    v = (info.get("params") or {}).get("Alens", 1.0)
+    v = v.get("value", 1.0) if isinstance(v, dict) else v
+    return float(v)
+
+
+def check_expected(meta, p=None, alens=None):
+    """ROOTS 裡寫的 p / A_L 與 chain 的 yaml 是否一致；不一致就印警告（標籤會誤導）"""
+    bad = []
+    if p is not None and meta["p"] != p:
+        bad.append(f"p：ROOTS 寫 {p}，yaml 是 {meta['p']}")
+    am = alens_mode(meta["info"])
+    if alens is not None and am != alens:
+        bad.append(f"A_L：ROOTS 寫 {alens}，yaml 是 {am}")
+    if bad:
+        print(f"!! {meta['root']}：" + "；".join(bad) + " → 請修正 ROOTS（圖例與對照會錯）")
+    return not bad
+
+
+def file_tag(meta):
+    """輸出圖檔的檔名前綴；合併多個 root 時加 _merged"""
+    t = meta["roots"][0].replace("/", "_").strip("_")
+    return t + ("_merged" if len(meta["roots"]) > 1 else "")
 
 
 os.makedirs(OUTDIR, exist_ok=True)
