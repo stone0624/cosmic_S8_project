@@ -1,10 +1,16 @@
 """
-理論預測（每個 tracer, z = z_eff)
-  q_par = [D_H(z)/r_d] / [D_H/r_d]_fid           D_H = c/H(z)           （DETG 的背景 = LCDM）
-  q_perp = [D_M(z)/r_d] / [D_M/r_d]_fid          D_M = (1+z) D_A(z)     （DETG 的背景 = LCDM） 
-  df = [f sigma_s8](z) / [f sigma_s8]_fid(z)     sigma_s8 = sigma(R), R = (8/h_fid Mpc) * r_d/r_d_fid
+theory predictions (for each tracer, z = z_eff)  DETG bg = LCDM
+  q_par = [D_H(z)/r_d] / [D_H/r_d]_fid           D_H = c/H(z)          
+  q_perp = [D_M(z)/r_d] / [D_M/r_d]_fid          D_M = (1+z) D_A(z)
+  
+  df = [f_sqrt(A_p)](z) / [f_sqrt(A_p)]_fid(z)       (DESI official: cosmodesi/desi-kp-cosmological-likelihoods  dr1/cobaya/desi_shapefit_bao_all.py 的 _get_f_m)
+    A_p = P_cb(k_p / s) / s^3   （單位 h_fid 制），s = r_d/r_d_fid，k_p = 0.03 h_fid/Mpc
+       → 物理單位：A_p = P_cb(k = 0.03 h_fid / s  Mpc^-1) * (h_fid / s)^3
+  
   dm = P(k) 形狀的斜率 → 預設邊際化（從協方差刪掉該行列, DETG 不改變形狀, m 沒有 beta 的資訊）
-
+  
+  sigma_s8 = sigma(R), R = (8/h_fid Mpc) * r_d/r_d_fid
+  
 DETG 只進入 df (growth_model.py):
   alpha(z) = 1 - beta x^p,   x = Omega_DE(z)/Omega_DE(0) = 1/E^2(z)
   sigma_s8^DETG = sqrt(alpha) sigma_s8^LCDM
@@ -69,21 +75,20 @@ class DESIShapeFit(Likelihood):
 
         fid = d["fiducial"]
         self.h_fid = fid["H0"] / 100.0
+        self.kp_fid = 0.03 * self.h_fid          # 樞紐波數 k_p = 0.03 h_fid/Mpc，換成 1/Mpc
         self.fid = self._fiducial(fid)
-        # sigma_R 的 R 隨 r_d 改變 → 先要一個 R 網格再內插（r_d 偏離 fid ±15% 以內都涵蓋）
-        self.R_grid = (8.0 / self.h_fid) * np.linspace(0.85, 1.15, 13)
 
         self.p = None if self.growth_model == "none" else float(self.p_detg)
         self.log.info("DESI ShapeFit: %s, use %s (others marginalized), growth=%s",
                       ", ".join(f"{t['name']}@{t['z']:.3f}" for t in self.tracers), self.use,
                       "LCDM" if self.p is None else f"DETG p={self.p:g}")
         for i, t in enumerate(self.tracers):
-            self.log.info("  fid %-8s DH/rd=%.4f DM/rd=%.4f f=%.4f sigma_s8=%.4f fsigma_s8=%.4f",
+            self.log.info("  fid %-8s DH/rd=%.4f DM/rd=%.4f f=%.4f A_p=%.4e f*sqrt(A_p)=%.4e",
                           t["name"], self.fid["DH_rd"][i], self.fid["DM_rd"][i], self.fid["f"][i],
-                          self.fid["sig"][i], self.fid["f"][i] * self.fid["sig"][i])
+                          self.fid["Ap"][i], self.fid["f"][i] * np.sqrt(self.fid["Ap"][i]))
 
     def _fiducial(self, fid):
-        """用 camb 直接算 fiducial 的 D_H/r_d、D_M/r_d、f、sigma_s8（= sigma(8/h_fid Mpc)）"""
+        """用 camb 直接算 fiducial 的 D_H/r_d、D_M/r_d、f、A_p（s = 1 時 A_p = P_cb(k_p) * h_fid^3）"""
         import camb
         pars = camb.CAMBparams()
         pars.set_cosmology(H0=fid["H0"], ombh2=fid["ombh2"], omch2=fid["omch2"], mnu=fid["mnu"],
@@ -96,11 +101,13 @@ class DESIShapeFit(Likelihood):
         order = [int(np.argmin(np.abs(zt - z))) for z in self.zs]
         s8z = res.get_sigma8()[order]
         fs8z = res.get_fsigma8()[order]
-        sig = res.get_sigmaR(8.0 / self.h_fid, hubble_units=False)[order]   # Mpc
+        PK = res.get_matter_power_interpolator(nonlinear=False, hubble_units=False, k_hunit=False,
+                                               var1="delta_nonu", var2="delta_nonu")   # cb 線性 P(k)，單位 Mpc^3、k 用 1/Mpc
+        Ap = np.array([PK.P(z, self.kp_fid) for z in self.zs]) * self.h_fid ** 3
         rd = res.get_derived_params()["rdrag"]
         H = np.array([res.hubble_parameter(z) for z in self.zs])
         DM = res.comoving_radial_distance(self.zs)                    # flat = (1+z) D_A(z)
-        return dict(rd=rd, DH_rd=C_KMS / H / rd, DM_rd=DM / rd, f=fs8z / s8z, sig=sig)
+        return dict(rd=rd, DH_rd=C_KMS / H / rd, DM_rd=DM / rd, f=fs8z / s8z, Ap=Ap)
 
     # ------------------------------------------------------------------ cobaya
     def get_requirements(self):
@@ -109,8 +116,9 @@ class DESIShapeFit(Likelihood):
                "rdrag": None,
                "fsigma8": {"z": self.zs},
                "sigma8_z": {"z": self.zs},
-               # k_max necessary: cobaya 預設 2/min(R) ≈ 0.2/Mpc, 積分被截斷，sigma 會低估 ~0.7%
-               "sigma_R": {"z": self.zs, "R": self.R_grid, "k_max": 10.0},
+               # A_p 只需要 k ≈ 0.02 /Mpc 附近的線性 cb 功率譜
+               "Pk_interpolator": {"z": self.zs, "k_max": 1.0, "nonlinear": False,
+                                   "vars_pairs": [("delta_nonu", "delta_nonu")]},
                "omegam": None}
         if self.p is not None:
             req["beta_detg"] = None
@@ -123,12 +131,11 @@ class DESIShapeFit(Likelihood):
         DM_rd = (1.0 + self.zs) * P.get_angular_diameter_distance(self.zs) / rd
         f_l = P.get_fsigma8(self.zs) / P.get_sigma8_z(self.zs)
 
-        zR, R, sR = P.get_sigma_R()                     # sR.shape = (len(zR), len(R)), R unit: Mpc
-        R_eff = (8.0 / self.h_fid) * rd / self.fid["rd"]
-        if not (R[0] <= R_eff <= R[-1]):
-            raise ValueError(f"r_d/r_d_fid = {rd / self.fid['rd']:.3f} over the interpolation range of sigma(R) = {R[0]:.3f} ~ {R[-1]:.3f} Mpc")
-        sig_at_R = np.array([np.interp(R_eff, R, row) for row in np.atleast_2d(sR)])
-        sig = np.interp(self.zs, np.asarray(zR), sig_at_R)
+        # A_p（官方定義）：s = r_d/r_d_fid；k = k_p/s，振幅乘 (h_fid/s)^3 換成固定的 fid 單位
+        s = rd / self.fid["rd"]
+        PK = P.get_Pk_interpolator(("delta_nonu", "delta_nonu"), nonlinear=False)   # cobaya：k 單位 1/Mpc、P 單位 Mpc^3
+        k_phys = self.kp_fid / s                                                     # 1/Mpc
+        Ap = np.array([PK.P(z, k_phys) for z in self.zs]) * (self.h_fid / s) ** 3
 
         fac = np.ones_like(self.zs)
         if self.p is not None:
@@ -143,7 +150,7 @@ class DESIShapeFit(Likelihood):
 
         qpar = DH_rd / self.fid["DH_rd"]
         qper = DM_rd / self.fid["DM_rd"]
-        df = fac * f_l * sig / (self.fid["f"] * self.fid["sig"])
+        df = fac * f_l * np.sqrt(Ap) / (self.fid["f"] * np.sqrt(self.fid["Ap"]))
         return dict(qpar=qpar, qper=qper, qiso=(qpar * qper ** 2) ** (1 / 3), qap=qpar / qper, df=df)
 
     def logp(self, **params_values):
