@@ -1,3 +1,8 @@
+'''
+1. growth model: "detg" → 只乘在 df 上 (line144), m、qpar、qper、qiso、qap 不受影響
+2. growth model: "none" → LCDM
+'''
+
 import numpy as np
 import yaml
 from cobaya.likelihood import Likelihood
@@ -28,8 +33,8 @@ class DESIShapeFit(Likelihood):
     data_file: str = None
     growth_model: str = "detg"          # "detg" 或 "none"（ΛCDM）
     p_detg: float = 1.0                 # 必須與 ACT / HSC / CAMB_DETG 一致
-    use: list = None                    # None = params_order 全部（含 dm）；只要不在 use 裡的量就被邊際化
-    k_max: float = 10.0                 # Pk_grid 的 k_max [1/Mpc]。官方用 1e2；實測 10 與 1e2 的 χ² 差 < 1e-5，但快約 5 倍
+    use: list = None                    # None = params_order
+    k_max: float = 10.0                 # Pk_grid 的 k_max [1/Mpc]
     verbose_predictions: bool = False
 
     # ------------------------------------------------------------------ data、fiducial
@@ -64,7 +69,7 @@ class DESIShapeFit(Likelihood):
         self.z = [t["z"] for t in self.tracers]
         self.zs = np.array(self.z)
 
-        # 官方 fiducial 與 fiducial 模板（照抄 initialize 中的對應段落）
+        # 官方 fiducial
         self.fiducial = DESI(engine="camb")
         fo = self.fiducial.get_fourier()
         pk_dd = fo.pk_interpolator(of="delta_cb").to_1d(z=self.z)
