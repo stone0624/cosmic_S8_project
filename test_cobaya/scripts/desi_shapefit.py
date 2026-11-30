@@ -1,63 +1,54 @@
-"""
-theory predictions (for each tracer, z = z_eff)  DETG bg = LCDM
-  q_par = [D_H(z)/r_d] / [D_H/r_d]_fid           D_H = c/H(z)          
-  q_perp = [D_M(z)/r_d] / [D_M/r_d]_fid          D_M = (1+z) D_A(z)
-  
-  df = [f_sqrt(A_p)](z) / [f_sqrt(A_p)]_fid(z)       (DESI official: cosmodesi/desi-kp-cosmological-likelihoods  dr1/cobaya/desi_shapefit_bao_all.py 的 _get_f_m)
-    A_p = P_cb(k_p / s) / s^3   （單位 h_fid 制），s = r_d/r_d_fid，k_p = 0.03 h_fid/Mpc
-       → 物理單位：A_p = P_cb(k = 0.03 h_fid / s  Mpc^-1) * (h_fid / s)^3
-  
-  dm = P(k) 形狀的斜率 → 預設邊際化（從協方差刪掉該行列, DETG 不改變形狀, m 沒有 beta 的資訊）
-  
-  sigma_s8 = sigma(R), R = (8/h_fid Mpc) * r_d/r_d_fid
-  
-DETG 只進入 df (growth_model.py):
-  alpha(z) = 1 - beta x^p,   x = Omega_DE(z)/Omega_DE(0) = 1/E^2(z)
-  sigma_s8^DETG = sqrt(alpha) sigma_s8^LCDM
-  f^DETG = f^LCDM - 1.5 beta p Omega_m(z) x^p / alpha
-  → df^DETG = df^LCDM * sqrt(alpha) * f^DETG / f^LCDM
-DETG 不依賴尺度，乘法因子與 DESI 對振幅的確切定義 (sigma_s8 或 A_p^1/2) 無關。
-
-LCDM 部分 (f, sigma_R, distance, r_d) 全部由 CAMB 的線性量提供
-CAMB_DETG 只改非線性 P(k)，線性量不受影響。
-"""
 import numpy as np
 import yaml
 from cobaya.likelihood import Likelihood
 
-C_KMS = 299792.458
 
 def _base(name):
-    """qiso_sf、qiso_bao → qiso：ShapeFit 與 BAO 的 q 是同一個理論量"""
+    """qiso_sf、qiso_bao → qiso: ShapeFit 與 BAO 的 q 是同一個理論量"""
     for suf in ("_sf", "_bao"):
         if name.endswith(suf):
             return name[: -len(suf)]
     return name
 
+
+def _get_f_m(pk_dd_interpolator, pknow_dd_interpolator, pk_tt_interpolator, s=1.):
+    kp = 0.03  # pivot k in fiducial coordinates
+    kp = kp / s
+    dk = 1e-2
+    k = kp * np.array([1. - dk, 1. + dk])
+    pknow_dd = pknow_dd_interpolator(k)
+    m = np.diff(np.log(pknow_dd), axis=0)[0] / np.diff(np.log(k))[0]
+    Ap = 1. / s**3 * pk_dd_interpolator(kp)
+    f = pk_tt_interpolator.sigma8() / pk_dd_interpolator.sigma8()
+    f_sqrt_Ap = f * Ap**0.5
+    return dict(m=m, f=f, Ap=Ap, f_sqrt_Ap=f_sqrt_Ap)
+
+
 class DESIShapeFit(Likelihood):
     data_file: str = None
-    growth_model: str = "detg"          # "detg" or "none" (LCDM)
-    p_detg: float = 1.0                 # = ACT / HSC / CAMB HMCode_DETG_p 
-    use: list = None                    # None = params_order 去掉 dm
-    verbose_predictions: bool = False   # True: test
+    growth_model: str = "detg"          # "detg" 或 "none"（ΛCDM）
+    p_detg: float = 1.0                 # 必須與 ACT / HSC / CAMB_DETG 一致
+    use: list = None                    # None = params_order 全部（含 dm）；只要不在 use 裡的量就被邊際化
+    k_max: float = 10.0                 # Pk_grid 的 k_max [1/Mpc]。官方用 1e2；實測 10 與 1e2 的 χ² 差 < 1e-5，但快約 5 倍
+    verbose_predictions: bool = False
 
-    # ------------------------------------------------------------------ read data
+    # ------------------------------------------------------------------ data、fiducial
     def initialize(self):
+        from cosmoprimo.fiducial import DESI
+        from cosmoprimo import PowerSpectrumBAOFilter
         if self.data_file is None:
-            raise ValueError("DESIShapeFit: setting data_file")
+            raise ValueError("DESIShapeFit: 請設定 data_file")
         with open(self.data_file) as f:
             d = yaml.safe_load(f)
         self.order = list(d["params_order"])
-        known = {"qpar", "qper", "qiso", "qap", "df", "dm"}
         if self.use is None:
-            self.use = [u for u in self.order if u != "dm"]
-        if any(_base(u) == "dm" for u in self.use):
-            raise ValueError("dm (shape) have no theory predictions / DETG didn't implement shape changes / please marginalize (not put in use)")
-        if not {_base(u) for u in self.order} <= known or not {_base(u) for u in self.use} <= known:
-            raise ValueError(f"params_order / use can only contain {sorted(known)} (optionally with _sf / _bao suffix)")
+            self.use = list(self.order)
         missing = [u for u in self.use if u not in self.order]
         if missing:
-            raise ValueError(f"use 中的 {missing} doesn't appear in params_order {self.order}")
+            raise ValueError(f"use 中的 {missing} 不在 params_order {self.order} 裡")
+        known = {"qpar", "qper", "qiso", "qap", "df", "dm"}
+        if not {_base(u) for u in self.use} <= known:
+            raise ValueError(f"use 只能包含 {sorted(known)}（可加 _sf / _bao）")
         idx = [self.order.index(u) for u in self.use]
 
         self.tracers = []
@@ -65,93 +56,97 @@ class DESIShapeFit(Likelihood):
             mean = np.asarray(t["mean"], float)
             cov = np.asarray(t["cov"], float)
             if mean.shape != (len(self.order),) or cov.shape != (len(self.order),) * 2:
-                raise ValueError(f"{t['name']}: mean / cov 's dimensions don't match params_order {self.order}")
+                raise ValueError(f"{t['name']}：mean / cov 維度與 params_order 不符")
             if np.any(~np.isfinite(mean)) or np.any(~np.isfinite(cov)):
-                raise ValueError(f"{t['name']}: data contains null or nan values")
-            sub = cov[np.ix_(idx, idx)]                  # 高斯的邊際化 = 取子協方差
-            self.tracers.append(dict(name=t["name"], z=float(t["z_eff"]), mean=mean[idx],
-                                     icov=np.linalg.inv(sub)))
-        self.zs = np.array([t["z"] for t in self.tracers])
+                raise ValueError(f"{t['name']}：資料含 null 或 nan")
+            sub = cov[np.ix_(idx, idx)]                       # 高斯的邊際化 = 取子協方差
+            self.tracers.append(dict(name=t["name"], z=float(t["z_eff"]), mean=mean[idx], icov=np.linalg.inv(sub)))
+        self.z = [t["z"] for t in self.tracers]
+        self.zs = np.array(self.z)
 
-        fid = d["fiducial"]
-        self.h_fid = fid["H0"] / 100.0
-        self.kp_fid = 0.03 * self.h_fid          # 樞紐波數 k_p = 0.03 h_fid/Mpc，換成 1/Mpc
-        self.fid = self._fiducial(fid)
+        # 官方 fiducial 與 fiducial 模板（照抄 initialize 中的對應段落）
+        self.fiducial = DESI(engine="camb")
+        fo = self.fiducial.get_fourier()
+        pk_dd = fo.pk_interpolator(of="delta_cb").to_1d(z=self.z)
+        pk_tt = fo.pk_interpolator(of="theta_cb").to_1d(z=self.z)
+        self._filter = PowerSpectrumBAOFilter(pk_dd, engine="peakaverage", cosmo=self.fiducial, cosmo_fid=self.fiducial)
+        self._filter(pk_dd, cosmo=self.fiducial)
+        pknow_dd = self._filter.smooth_pk_interpolator()
+        self.fid = _get_f_m(pk_dd, pknow_dd, pk_tt)
 
         self.p = None if self.growth_model == "none" else float(self.p_detg)
-        self.log.info("DESI ShapeFit: %s, use %s (others marginalized), growth=%s",
+        self.log.info("DESI ShapeFit v3: %s, use %s, growth=%s",
                       ", ".join(f"{t['name']}@{t['z']:.3f}" for t in self.tracers), self.use,
                       "LCDM" if self.p is None else f"DETG p={self.p:g}")
-        for i, t in enumerate(self.tracers):
-            self.log.info("  fid %-8s DH/rd=%.4f DM/rd=%.4f f=%.4f A_p=%.4e f*sqrt(A_p)=%.4e",
-                          t["name"], self.fid["DH_rd"][i], self.fid["DM_rd"][i], self.fid["f"][i],
-                          self.fid["Ap"][i], self.fid["f"][i] * np.sqrt(self.fid["Ap"][i]))
 
-    def _fiducial(self, fid):
-        """用 camb 直接算 fiducial 的 D_H/r_d、D_M/r_d、f、A_p（s = 1 時 A_p = P_cb(k_p) * h_fid^3）"""
-        import camb
-        pars = camb.CAMBparams()
-        pars.set_cosmology(H0=fid["H0"], ombh2=fid["ombh2"], omch2=fid["omch2"], mnu=fid["mnu"],
-                           nnu=fid["nnu"], num_massive_neutrinos=fid.get("num_massive_neutrinos", 1),
-                           tau=fid.get("tau", 0.0544))
-        pars.InitPower.set_params(As=fid["As"], ns=fid["ns"])
-        pars.set_matter_power(redshifts=sorted(set(self.zs.tolist()) | {0.0}, reverse=True), kmax=10.0)
-        res = camb.get_results(pars)
-        zt = np.array(res.Params.Transfer.PK_redshifts[:res.Params.Transfer.PK_num_redshifts])
-        order = [int(np.argmin(np.abs(zt - z))) for z in self.zs]
-        s8z = res.get_sigma8()[order]
-        fs8z = res.get_fsigma8()[order]
-        PK = res.get_matter_power_interpolator(nonlinear=False, hubble_units=False, k_hunit=False,
-                                               var1="delta_nonu", var2="delta_nonu")   # cb 線性 P(k)，單位 Mpc^3、k 用 1/Mpc
-        Ap = np.array([PK.P(z, self.kp_fid) for z in self.zs]) * self.h_fid ** 3
-        rd = res.get_derived_params()["rdrag"]
-        H = np.array([res.hubble_parameter(z) for z in self.zs])
-        DM = res.comoving_radial_distance(self.zs)                    # flat = (1+z) D_A(z)
-        return dict(rd=rd, DH_rd=C_KMS / H / rd, DM_rd=DM / rd, f=fs8z / s8z, Ap=Ap)
-
-    # ------------------------------------------------------------------ cobaya
     def get_requirements(self):
-        req = {"Hubble": {"z": self.zs},
-               "angular_diameter_distance": {"z": self.zs},
-               "rdrag": None,
-               "fsigma8": {"z": self.zs},
-               "sigma8_z": {"z": self.zs},
-               # A_p 只需要 k ≈ 0.02 /Mpc 附近的線性 cb 功率譜
-               "Pk_interpolator": {"z": self.zs, "k_max": 1.0, "nonlinear": False,
-                                   "vars_pairs": [("delta_nonu", "delta_nonu")]},
-               "omegam": None}
+        req = {"angular_diameter_distance": {"z": self.zs}, "Hubble": {"z": np.concatenate([[0.0], self.zs])},
+               "rdrag": None, "omegam": None,
+               "Pk_grid": {"nonlinear": False, "z": self.zs, "k_max": self.k_max,
+                           "vars_pairs": [("delta_nonu", "delta_nonu"), ("v_newtonian_cdm", "v_newtonian_cdm"),
+                                          ("v_newtonian_cdm", "v_newtonian_baryon"),
+                                          ("v_newtonian_baryon", "v_newtonian_baryon")]}}
+        for name in ["Omega_b", "Omega_cdm", "Omega_nu_massive"]:
+            req[name] = {"z": [0.0]}
         if self.p is not None:
             req["beta_detg"] = None
         return req
 
+    # ------------------------------------------------------------------ 理論預測
+    def _template_from_provider(self):
+        """官方 set_template()（照抄；只把 self._template 換成區域變數）"""
+        from cosmoprimo import PowerSpectrumInterpolator1D, Cosmology
+        P = self.provider
+        h = np.squeeze(P.get_Hubble(0.0)) / 100.0
+
+        def pk_grid(*var_pair):
+            k, z, pk = P.get_Pk_grid(var_pair=var_pair, nonlinear=False)
+            iz = np.concatenate([np.flatnonzero(np.isclose(z, zz)) for zz in self.z])
+            return k / h, pk.T[..., iz] * h**3
+
+        k, pk = pk_grid("delta_nonu", "delta_nonu")
+        pk_dd = PowerSpectrumInterpolator1D(k, pk)
+        Omega_b = np.squeeze(P.get_Omega_b(z=0.0))
+        Omega_cdm = np.squeeze(P.get_Omega_cdm(z=0.0))
+        Omega_ncdm = np.squeeze(P.get_Omega_nu_massive(z=0.0))
+        cosmo = Cosmology(n_s=P.get_param("ns"), Omega_b=Omega_b, Omega_cdm=Omega_cdm,
+                          Omega_ncdm=Omega_ncdm, H0=100.0 * h)
+        cosmo.rs_drag = P.get_param("rdrag") * h
+        self._filter(pk_dd, cosmo=cosmo)
+        pknow_dd = self._filter.smooth_pk_interpolator()
+        fb = Omega_b / (Omega_cdm + Omega_b)
+        pk = (fb**2 * pk_grid("v_newtonian_baryon", "v_newtonian_baryon")[-1]
+              + 2 * fb * (1.0 - fb) * pk_grid("v_newtonian_baryon", "v_newtonian_cdm")[-1]
+              + (1.0 - fb)**2 * pk_grid("v_newtonian_cdm", "v_newtonian_cdm")[-1])
+        pk_tt = PowerSpectrumInterpolator1D(k, pk)
+        s = (P.get_param("rdrag") * h) / self.fiducial.rs_drag
+        return _get_f_m(pk_dd, pknow_dd, pk_tt, s=s)
+
     def predictions(self):
         P = self.provider
-        rd = P.get_param("rdrag")
-        DH_rd = C_KMS / P.get_Hubble(self.zs) / rd
-        DM_rd = (1.0 + self.zs) * P.get_angular_diameter_distance(self.zs) / rd
-        f_l = P.get_fsigma8(self.zs) / P.get_sigma8_z(self.zs)
+        sf = self._template_from_provider()
+        rdrag = P.get_param("rdrag")
+        fid = self.fiducial
+        # 官方 get_flattheory
+        apar = np.squeeze(1.0 / (P.get_Hubble(self.zs, units="km/s/Mpc") / 100.0) / rdrag
+                          / (1.0 / fid.efunc(self.zs) / fid.rs_drag))
+        aper = np.squeeze(P.get_angular_diameter_distance(self.zs) / rdrag
+                          / (fid.angular_diameter_distance(self.zs) / fid.rs_drag))
+        df = sf["f_sqrt_Ap"] / self.fid["f_sqrt_Ap"]
+        dm = sf["m"] - self.fid["m"]
 
-        # A_p（官方定義）：s = r_d/r_d_fid；k = k_p/s，振幅乘 (h_fid/s)^3 換成固定的 fid 單位
-        s = rd / self.fid["rd"]
-        PK = P.get_Pk_interpolator(("delta_nonu", "delta_nonu"), nonlinear=False)   # cobaya：k 單位 1/Mpc、P 單位 Mpc^3
-        k_phys = self.kp_fid / s                                                     # 1/Mpc
-        Ap = np.array([PK.P(z, k_phys) for z in self.zs]) * (self.h_fid / s) ** 3
-
-        fac = np.ones_like(self.zs)
-        if self.p is not None:
+        if self.p is not None:                                # DETG：只乘在 df 上
             beta, om = P.get_param("beta_detg"), P.get_param("omegam")
             x = 1.0 / (om * (1 + self.zs) ** 3 + 1 - om)
             alpha = 1.0 - beta * x ** self.p
             if np.any(alpha <= 0):
                 return None
             om_z = om * (1 + self.zs) ** 3 * x
+            f_l = sf["f"]
             f_d = f_l - 1.5 * beta * self.p * om_z * x ** self.p / alpha
-            fac = np.sqrt(alpha) * f_d / f_l
+            df = df * np.sqrt(alpha) * f_d / f_l
 
-        qpar = DH_rd / self.fid["DH_rd"]
-        qper = DM_rd / self.fid["DM_rd"]
-        df = fac * f_l * np.sqrt(Ap) / (self.fid["f"] * np.sqrt(self.fid["Ap"]))
-        return dict(qpar=qpar, qper=qper, qiso=(qpar * qper ** 2) ** (1 / 3), qap=qpar / qper, df=df)
+        return dict(qpar=apar, qper=aper, qiso=apar ** (1 / 3) * aper ** (2 / 3), qap=apar / aper, df=df, dm=dm)
 
     def logp(self, **params_values):
         pr = self.predictions()
@@ -163,5 +158,5 @@ class DESIShapeFit(Likelihood):
             r = th - t["mean"]
             chi2 += r @ t["icov"] @ r
             if self.verbose_predictions:
-                self.log.info("%-8s " + " ".join(f"{u}={v:.4f}" for u, v in zip(self.use, th)), t["name"])
+                self.log.info("%-6s " + " ".join(f"{u}={v:.4f}" for u, v in zip(self.use, th)), t["name"])
         return -0.5 * chi2
