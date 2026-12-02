@@ -1,0 +1,456 @@
+theory:
+  camb:
+    version: 1.6.0
+    path: /theory/home/wcshih/cosmo_practice/CAMB_DETG
+    speed: 0.3
+    stop_at_error: true
+    extra_args:
+      lens_potential_accuracy: 4
+      lens_margin: 1250
+      num_massive_neutrinos: 1
+      halofit_version: mead
+      HMCode_DETG_p: 1
+    ignore_obsolete: false
+    external_primordial_pk: false
+    use_non_linear_ratio: false
+    renames:
+      omegabh2: ombh2
+      omegach2: omch2
+      omegal: omega_de
+      omegak: omk
+      yhe: YHe
+      yheused: YHe
+      YpBBN: Y_p
+    input_params:
+    - ns
+    - As
+    - HMCode_DETG_beta
+    - mnu
+    - Alens
+    - ombh2
+    - omch2
+    - H0
+    - tau
+    output_params: []
+likelihood:
+  planck_2018_highl_plik.TTTEEE_lite_native:
+    path: null
+    dataset_file: plik_lite_v22.dataset
+    dataset_params:
+      use_cl: tt te ee
+    aliases:
+    - plikHM_TTTEEE
+    speed: 200
+    type: CMB
+    stop_at_error: false
+    version: null
+    input_params:
+    - A_planck
+    output_params: []
+  act_lens.ACTDR6LensDETG:
+    apply_growth_ratio: false
+    ddir: ''
+    growth_model: detg
+    p_detg: 1.0
+    m_nu: 0.06
+    mass_split: single
+    lmax: 4000
+    mock: false
+    nsims_act: 792.0
+    nsims_planck: 400.0
+    no_like_corrections: false
+    no_actlike_cmb_corrections: false
+    lens_only: false
+    trim_lmax: 2998
+    variant: act_baseline
+    apply_hartlap: true
+    limber: false
+    nz: 100
+    kmax: 10
+    zmax: null
+    scale_cov: null
+    varying_cmb_alens: true
+    version: null
+    act_cmb_rescale: false
+    act_calib: false
+    type: []
+    speed: -1
+    stop_at_error: true
+    python_path: /theory/home/wcshih/cosmo_practice/test_cobaya/scripts
+    input_params:
+    - Alens
+    output_params: []
+  hsc_lens.HSC_Lens:
+    data_folder: /theory/home/wcshih/cosmo_practice/test_cobaya/fiducial
+    dataset_file: dataset_hsc_y3_fixed.fits
+    psf_file: dataset/psf_pp_pq_qq_used.dat
+    sumwlssig_files:
+    - dataset/sumwlssigcritinvPz_z0.dat
+    - dataset/sumwlssigcritinvPz_z1.dat
+    - dataset/sumwlssigcritinvPz_z2.dat
+    zsbin_file: dataset/photoz_bin.dat
+    growth_model: detg
+    mass_split: single
+    p_detg: 1.0
+    n_sim: 1391
+    binave: true
+    pi_max: 100.0
+    z_l_eff:
+    - 0.2607
+    - 0.5106
+    - 0.6264
+    ds_rmin: 12.0
+    ds_rmax:
+    - 30.0
+    - 40.0
+    - 80.0
+    wp_rmin: 8.0
+    wp_rmax: 80.0
+    xip_tmin: 7.1
+    xip_tmax: 56.6
+    xim_tmin: 31.2
+    xim_tmax: 158.489
+    type: []
+    speed: -1
+    stop_at_error: true
+    version: null
+    python_path: /theory/home/wcshih/cosmo_practice/test_cobaya/scripts
+    input_params:
+    - mnu
+    - ombh2
+    - omch2
+    - H0
+    - ns
+    - As
+    - beta_detg
+    - b1
+    - b2
+    - b3
+    - AIA
+    - dm_0
+    - dpz_0
+    - alphapsf
+    - betapsf
+    - alphamag_1
+    - alphamag_2
+    - alphamag_3
+    output_params:
+    - sigma8
+    - S8
+    - S8_z_L1
+    - S8_z_L2
+    - S8_z_L3
+  desi_shapefit.DESIShapeFit:
+    data_file: /theory/home/wcshih/cosmo_practice/test_cobaya/configs/desi_dr1_shapefit_data.yaml
+    growth_model: detg
+    p_detg: 1
+    use: null
+    k_max: 10.0
+    verbose_predictions: false
+    type: []
+    speed: -1
+    stop_at_error: false
+    version: null
+    python_path: /theory/home/wcshih/cosmo_practice/test_cobaya/scripts
+    input_params:
+    - beta_detg
+    output_params: []
+  bao.desi_dr2.desi_bao_bgs:
+    path: null
+    measurements_file: bao_data/desi_bao_dr2/desi_gaussian_bao_BGS_BRIGHT-21.35_GCcomb_mean.txt
+    cov_file: bao_data/desi_bao_dr2/desi_gaussian_bao_BGS_BRIGHT-21.35_GCcomb_cov.txt
+    rs_fid: 1
+    aliases:
+    - BAO
+    speed: 2000
+    type: BAO
+    rs_rescale: null
+    prob_dist: null
+    invcov_file: null
+    redshift: null
+    observable_1: null
+    observable_2: null
+    observable_3: null
+    grid_file: null
+    stop_at_error: false
+    version: null
+    input_params: []
+    output_params: []
+  bao.desi_dr2.desi_bao_lya:
+    path: null
+    measurements_file: bao_data/desi_bao_dr2/desi_gaussian_bao_Lya_GCcomb_mean.txt
+    cov_file: bao_data/desi_bao_dr2/desi_gaussian_bao_Lya_GCcomb_cov.txt
+    rs_fid: 1
+    aliases:
+    - BAO
+    speed: 2000
+    type: BAO
+    rs_rescale: null
+    prob_dist: null
+    invcov_file: null
+    redshift: null
+    observable_1: null
+    observable_2: null
+    observable_3: null
+    grid_file: null
+    stop_at_error: false
+    version: null
+    input_params: []
+    output_params: []
+params:
+  mnu:
+    value: 0.06
+  Alens:
+    value: 1.0
+  ombh2:
+    prior:
+      min: 0.017
+      max: 0.027
+    ref: 0.02237
+    proposal: 0.0001
+    latex: \Omega_b h^2
+    renames:
+    - omegabh2
+  omch2:
+    prior:
+      min: 0.05
+      max: 0.2
+    ref: 0.12
+    proposal: 0.001
+    latex: \Omega_c h^2
+    renames:
+    - omegach2
+  H0:
+    prior:
+      min: 50
+      max: 90
+    ref: 67.4
+    proposal: 0.4
+    latex: H_0
+  ns:
+    prior:
+      min: 0.8
+      max: 1.2
+    ref: 0.9649
+    proposal: 0.004
+    latex: n_s
+  logA:
+    prior:
+      min: 1.61
+      max: 3.91
+    ref: 3.044
+    proposal: 0.01
+    drop: true
+    latex: \ln(10^{10} A_s)
+  As:
+    value: 'lambda logA: 1e-10*np.exp(logA)'
+    derived: true
+    latex: A_s
+  tau:
+    prior:
+      dist: norm
+      loc: 0.0544
+      scale: 0.0073
+    ref: 0.0544
+    proposal: 0.003
+    latex: \tau_{\rm reio}
+  beta_detg:
+    prior:
+      min: -1.0
+      max: 1.0
+    ref:
+      dist: norm
+      loc: 0.0
+      scale: 0.05
+    proposal: 0.05
+    latex: \beta
+  b1:
+    prior:
+      min: 0.5
+      max: 5.0
+    ref: 1.92
+    proposal: 0.1
+    latex: b_1
+  b2:
+    prior:
+      min: 0.5
+      max: 5.0
+    ref: 2.32
+    proposal: 0.1
+    latex: b_2
+  b3:
+    prior:
+      min: 0.5
+      max: 5.0
+    ref: 2.53
+    proposal: 0.1
+    latex: b_3
+  AIA:
+    prior:
+      min: -5.0
+      max: 5.0
+    ref: 0.0
+    proposal: 0.5
+    latex: A_{\rm IA}
+  dm_0:
+    prior:
+      dist: norm
+      loc: 0.0
+      scale: 0.01
+    ref:
+      dist: norm
+      loc: 0.0
+      scale: 0.005
+    proposal: 0.005
+    latex: \Delta m
+  dpz_0:
+    prior:
+      dist: norm
+      loc: -0.0529
+      scale: 0.0911
+    ref:
+      dist: norm
+      loc: -0.0529
+      scale: 0.05
+    proposal: 0.03
+    latex: \Delta z_{\rm ph}
+  alphapsf:
+    prior:
+      dist: norm
+      loc: -0.0264
+      scale: 0.0103
+    ref: -0.0264
+    proposal: 0.01
+    latex: \alpha_{\rm psf}
+  betapsf:
+    prior:
+      dist: norm
+      loc: -1.656
+      scale: 1.326
+    ref: -1.656
+    proposal: 0.5
+    latex: \beta_{\rm psf}
+  alphamag_1:
+    prior:
+      dist: norm
+      loc: 2.259
+      scale: 0.5
+    ref: 2.259
+    proposal: 0.2
+    latex: \alpha_{\rm mag,1}
+  alphamag_2:
+    prior:
+      dist: norm
+      loc: 3.563
+      scale: 0.5
+    ref: 3.563
+    proposal: 0.2
+    latex: \alpha_{\rm mag,2}
+  alphamag_3:
+    prior:
+      dist: norm
+      loc: 3.729
+      scale: 0.5
+    ref: 3.729
+    proposal: 0.2
+    latex: \alpha_{\rm mag,3}
+  HMCode_DETG_beta:
+    value: 'lambda beta_detg: beta_detg'
+    derived: false
+    latex: \beta^{\rm DETG}
+  om_m:
+    derived: 'lambda omch2, ombh2, H0: (omch2+ombh2+0.06/93.14)/(H0/100)**2'
+    latex: \Omega_m
+  sigma8:
+    derived: true
+    latex: \sigma_8^{\rm DETG}
+  S8:
+    derived: true
+    latex: S_8^{\rm DETG}
+  S8_z_L1:
+    derived: true
+    latex: S_8(z_{L1})
+  S8_z_L2:
+    derived: true
+    latex: S_8(z_{L2})
+  S8_z_L3:
+    derived: true
+    latex: S_8(z_{L3})
+  A_planck:
+    prior:
+      dist: norm
+      loc: 1
+      scale: 0.0025
+    ref:
+      dist: norm
+      loc: 1
+      scale: 0.002
+    proposal: 0.0005
+    latex: y_\mathrm{cal}
+    renames: calPlanck
+  chi2__BAO:
+    latex: \chi^2_\mathrm{BAO}
+    derived: true
+  chi2__CMB:
+    latex: \chi^2_\mathrm{CMB}
+    derived: true
+sampler:
+  mcmc:
+    sampler_type: mcmc
+    supports_periodic_params: true
+    burn_in: 0
+    max_tries: 40d
+    covmat: /theory/home/wcshih/cosmo_practice/test_cobaya/chains/detg_hsc_act/run.covmat
+    covmat_params: null
+    proposal_scale: 2.4
+    output_every: 60s
+    learn_every: 40d
+    temperature: 1
+    learn_proposal: true
+    learn_proposal_Rminus1_max: 2.0
+    learn_proposal_Rminus1_max_early: 30.0
+    learn_proposal_Rminus1_min: 0.0
+    max_samples: 500000
+    Rminus1_stop: 0.02
+    Rminus1_cl_stop: 0.2
+    Rminus1_cl_level: 0.95
+    Rminus1_single_split: 4
+    measure_speeds: true
+    oversample_power: 0.4
+    oversample_thin: true
+    drag: false
+    blocking:
+    - - 1
+      - - ombh2
+        - omch2
+        - H0
+        - tau
+    - - 1
+      - - ns
+        - logA
+        - beta_detg
+    - - 1
+      - - b1
+        - b2
+        - b3
+        - AIA
+        - dm_0
+        - dpz_0
+        - alphapsf
+        - betapsf
+        - alphamag_1
+        - alphamag_2
+        - alphamag_3
+    - - 24
+      - - A_planck
+    callback_function: null
+    callback_every: null
+    seed: null
+    check_every: null
+    oversample: null
+    drag_limits: null
+    fallback_covmat_scale: 4
+    version: 3.6.2
+packages_path: /theory/home/wcshih/cobaya_packages
+output: run
+version: 3.6.2
